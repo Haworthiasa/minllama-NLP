@@ -29,9 +29,9 @@
 
 <h2>1. Tóm tắt</h2>
 <p>Phần bắt buộc tôi làm đủ: RMSNorm, attention, <code>LlamaLayer</code>, hàm sinh văn bản, RoPE, AdamW và classification head.
-Cả ba file test đều pass, và điểm prompting lẫn finetuning ra đúng như bản tham chiếu, có cái trùng đến chữ số thứ ba.</p>
+Cả ba file test đều pass, điểm prompting và finetuning gần như y hệt bản tham chiếu, riêng SST thì trùng khít.</p>
 <p>Cho phần mở rộng, tôi thêm chế độ <code>--option advanced</code>. Thay đổi rất nhỏ, chỉ là sửa cách mô hình đọc một batch có đệm,
-nhưng trên CFIMDB nó đẩy dev accuracy từ 0.820 lên <b>0.939</b>. Trên SST thì không ăn thua, phần 5 sẽ nói kỹ hơn.</p>
+nhưng trên CFIMDB nó đẩy dev accuracy từ 0.820 lên <b>0.939</b>. Trên SST thì không ăn thua.</p>
 
 <h2>2. Classifier đang đọc nhầm chỗ</h2>
 <p>Câu trong một batch được đệm thêm token ở bên phải cho dài bằng câu dài nhất. Classifier gốc lấy hidden state ở vị trí
@@ -49,12 +49,12 @@ gần như câu nào cũng bị:</p>
 </table>
 
 <h2>3. Cách làm</h2>
-<p>Có hai thay đổi. Thứ nhất là causal mask: tôi thêm cờ <code>use_causal_mask</code> vào <code>Attention</code> và hàm
+<p>Tôi sửa hai chỗ. Chỗ đầu tiên là attention: tôi thêm cờ <code>use_causal_mask</code> vào <code>Attention</code> và hàm
 <code>Llama.set_causal(True)</code> để bật nó ở cả 8 layer. Khi bật, phần trên đường chéo của ma trận điểm attention bị gán
 <code>-inf</code> trước softmax, nên token thứ <i>t</i> chỉ thấy được các vị trí từ đầu đến <i>t</i>, đúng như lúc pretrain. Vì đệm
 nằm hết ở bên phải nên token thật cũng chẳng bao giờ thấy token đệm, khỏi cần làm thêm padding mask. Cờ này mặc định tắt, nên
 <code>generate</code>, <code>prompt</code>, <code>finetune</code> và <code>sanity_check.py</code> vẫn chạy như cũ.</p>
-<p>Thứ hai là đọc đúng token. <code>LlamaAdvancedClassifier</code> (trong <code>classifier.py</code>) đếm số token không phải
+<p>Chỗ thứ hai nằm ở classifier. <code>LlamaAdvancedClassifier</code> (trong <code>classifier.py</code>) đếm số token không phải
 đệm của mỗi câu rồi lấy hidden state ở vị trí cuối của câu đó. Batch được mã hóa có BOS nhưng không có EOS, nên đây là token của
 chữ cuối cùng. Có causal mask rồi thì chỉ token này mới thấy được cả câu, nên lấy nó làm đại diện là tự nhiên nhất. Phần còn lại
 (dropout, lớp linear, log-softmax) tôi để y như <code>LlamaEmbeddingClassifier</code>.</p>
@@ -86,18 +86,12 @@ epoch. Bước đó không ảnh hưởng gì đến việc học, mà chạy tr
 </table>
 
 <h2>5. Nhận xét</h2>
-<p>CFIMDB là chỗ kết quả rõ nhất. Mới hết epoch đầu, bản advanced đã đạt 0.939. Bản finetune thường thì loay hoay quanh mức đoán
+<p>Trên CFIMDB, mới hết epoch đầu bản advanced đã đạt 0.939. Bản finetune thường thì loay hoay quanh mức đoán
 bừa (0.50 đến 0.58) suốt bốn epoch, đến epoch cuối mới bật lên 0.820. Tính ra tăng 0.119 so với bản của tôi, và 0.139 so với trung
-bình tham chiếu, tức là hơn một độ lệch chuẩn (0.115). Tôi nghĩ lý do là thế này: khi classifier đọc đúng vị trí đã tóm được cả bài
-review, lại với đúng kiểu attention lúc pretrain, thì những gì mô hình học sẵn dùng được luôn. Bản gốc thì phải tốn mấy epoch để
-học cách dồn nội dung review vào một token đệm.</p>
-<p>SST thì tôi hơi bất ngờ. Tôi đoán nó ít bị ảnh hưởng hơn vì câu ngắn, nhưng số liệu ở bảng trên cho thấy 99% câu SST cũng bị
-đọc ở token đệm, nên lý do đó không đúng. Kết quả gần như hòa: dev 0.411 so với 0.414, test 0.417 so với 0.418. Bản advanced học
-nhanh hơn hẳn (0.331 so với 0.262 sau epoch đầu, lên 0.411 ở epoch 2) nhưng rồi overfit. Train loss của nó xuống tới 0.40, trong
-khi bản gốc dừng ở 1.07, và dev accuracy tụt theo. Nói cách khác, trên SST cách sửa này giúp học nhanh hơn chứ không nâng được trần.
-Tôi đoán trần đó nằm ở bản thân bài toán: phân loại cảm xúc 5 mức là khó với một mô hình 42M tham số chỉ đọc truyện thiếu nhi.
+bình tham chiếu, tức là hơn một độ lệch chuẩn (0.115). Tôi nghĩ khi classifier đọc đúng vị trí đã tóm được cả bài review, lại với đúng kiểu attention lúc pretrain, thì những gì mô hình học sẵn dùng được ngay. Bản gốc thì phải mất mấy epoch để học cách dồn nội dung review vào một token đệm.</p>
+<p>Với SST, tôi từng nghĩ câu ngắn thì ít bị ảnh hưởng, nhưng bảng ở phần 2 cho thấy 99% câu SST cũng bị đọc ở token đệm. Kết quả gần như hòa: dev 0.411 so với 0.414, test 0.417 so với 0.418. Bản advanced học nhanh hơn hẳn (0.331 so với 0.262 sau epoch đầu, lên 0.411 ở epoch 2) nhưng không lên cao hơn được: sau đó nó overfit, train loss xuống tới 0.40 trong khi bản gốc dừng ở 1.07, và dev accuracy tụt theo. Tôi đoán giới hạn nằm ở bản thân bài toán: phân loại cảm xúc 5 mức là khó với một mô hình 42M tham số chỉ đọc truyện thiếu nhi.
 Nếu có thêm thời gian, tôi sẽ thử lr nhỏ hơn, dừng sớm hơn, hoặc LoRA.</p>
-<p>Cũng phải nói rõ là mỗi con số ở đây chỉ chạy với một seed. Mức tăng ở CFIMDB đủ lớn so với độ dao động của tham chiếu, còn
+<p>Mỗi con số ở đây chỉ chạy với một seed. Mức tăng ở CFIMDB đủ lớn so với độ dao động của tham chiếu, còn
 chênh lệch ở SST thì nằm gọn trong sai số. Tôi cũng chưa thử từng thay đổi riêng lẻ, nên chưa biết causal mask và việc đọc đúng
 token, cái nào đóng góp nhiều hơn.</p>
 
