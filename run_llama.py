@@ -9,7 +9,7 @@ from torch.utils.data import Dataset, DataLoader
 from sklearn.metrics import classification_report, f1_score, recall_score, accuracy_score
 
 # change it with respect to the original model
-from classifier import LlamaZeroShotClassifier, LlamaEmbeddingClassifier
+from classifier import LlamaZeroShotClassifier, LlamaEmbeddingClassifier, LlamaAdvancedClassifier
 from llama import Llama, load_pretrained
 from optimizer import AdamW
 from tokenizer import Tokenizer
@@ -151,12 +151,16 @@ def train(args):
 			  'pretrained_model_path': args.pretrained_model_path,
 			  'num_labels': num_labels,
 			  'data_dir': '.',
-			  'option': args.option}
+			  'option': args.option,
+			  'pad_id': tokenizer.pad_id}
 
 	config = SimpleNamespace(**config)
 
 	# initialize the Senetence Classification Model
-	model = LlamaEmbeddingClassifier(config)
+	if args.option == 'advanced':
+		model = LlamaAdvancedClassifier(config)
+	else:
+		model = LlamaEmbeddingClassifier(config)
 	model = model.to(device)
 
 	lr = args.lr
@@ -187,7 +191,11 @@ def train(args):
 
 		train_loss = train_loss / (num_batches)
 
-		train_acc, train_f1, *_ = model_eval(train_dataloader, model, device)
+		if args.option == 'advanced':
+			# skip the full pass over the training set to halve CPU run time
+			train_acc = float('nan')
+		else:
+			train_acc, train_f1, *_ = model_eval(train_dataloader, model, device)
 		dev_acc, dev_f1, *_ = model_eval(dev_dataloader, model, device)
 
 		if dev_acc > best_dev_acc:
@@ -272,13 +280,17 @@ def test_with_prompting(args):
 		write_predictions_to_file("test", args.test_out, test_acc, test_pred, test_sents)
 
 def test(args):
-	assert args.dev_out.endswith("dev-finetuning-output.txt"), 'For saving finetuning results, please set the dev_out argument as "<dataset>-dev-finetuning-output.txt"'
-	assert args.test_out.endswith("test-finetuning-output.txt"), 'For saving finetuning results, please set the test_out argument as "<dataset>-test-finetuning-output.txt"'
+	kind = "advanced" if args.option == "advanced" else "finetuning"
+	assert args.dev_out.endswith(f"dev-{kind}-output.txt"), f'For saving {kind} results, please set the dev_out argument as "<dataset>-dev-{kind}-output.txt"'
+	assert args.test_out.endswith(f"test-{kind}-output.txt"), f'For saving {kind} results, please set the test_out argument as "<dataset>-test-{kind}-output.txt"'
 	with torch.no_grad():
 		device = torch.device('cuda') if args.use_gpu else torch.device('cpu')
 		saved = torch.load(args.filepath)
 		config = saved['model_config']
-		model = LlamaEmbeddingClassifier(config)
+		if args.option == 'advanced':
+			model = LlamaAdvancedClassifier(config)
+		else:
+			model = LlamaEmbeddingClassifier(config)
 		model.load_state_dict(saved['model'])
 		model = model.to(device)
 		print(f"load model from {args.filepath}")
@@ -309,7 +321,7 @@ def get_args():
 	parser.add_argument("--epochs", type=int, default=5)
 	parser.add_argument("--option", type=str,
 						help='prompt: the Llama parameters are frozen; finetune: Llama parameters are updated',
-						choices=('generate', 'prompt', 'finetune'), default="generate")
+						choices=('generate', 'prompt', 'finetune', 'advanced'), default="generate")
 	parser.add_argument("--use_gpu", action='store_true')
 	parser.add_argument("--generated_sentence_low_temp_out", type=str, default="generated-sentence-temp-0.txt")
 	parser.add_argument("--generated_sentence_high_temp_out", type=str, default="generated-sentence-temp-1.txt")
@@ -348,6 +360,10 @@ if __name__ == "__main__":
 
 		# Step 4
 		# Evaluate your model on the dev and test sets
+		test(args)
+	elif args.option == "advanced":
+		# A+ extension: causal attention mask + last-real-token pooling
+		train(args)
 		test(args)
 	else:
 		raise ValueError(f"Invalid option: {args.option}")

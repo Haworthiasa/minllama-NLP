@@ -77,6 +77,9 @@ class Attention(nn.Module):
         self.attn_dropout = nn.Dropout(config.dropout)
         self.resid_dropout = nn.Dropout(config.dropout)
         self.dropout = config.dropout
+        # Off by default to match the reference implementation (and
+        # sanity_check.data). Llama.set_causal(True) turns it on.
+        self.use_causal_mask = False
 
     def compute_query_key_value_scores(self,
                                        query: torch.Tensor,
@@ -95,6 +98,11 @@ class Attention(nn.Module):
         # Note: the reference implementation (and sanity_check.data) uses no
         # causal mask here, so none is applied.
         scores = torch.matmul(query, key.transpose(-2, -1)) / math.sqrt(query.shape[-1])
+        if self.use_causal_mask:
+            seqlen = query.shape[-2]
+            causal_mask = torch.triu(
+                torch.ones(seqlen, seqlen, dtype=torch.bool, device=query.device), diagonal=1)
+            scores = scores.masked_fill(causal_mask, float('-inf'))
         attn = F.softmax(scores.float(), dim=-1).type_as(query)
         attn = self.attn_dropout(attn)
         return torch.matmul(attn, value)
@@ -233,6 +241,12 @@ class Llama(LlamaPreTrainedModel):
         for pn, p in self.named_parameters():
             if pn.endswith('w3.weight') or pn.endswith('compute_output.weight'):
                 torch.nn.init.normal_(p, mean=0.0, std=0.02/math.sqrt(2 * config.n_layers))
+
+    def set_causal(self, causal: bool = True):
+        '''Enable or disable causal masking in every attention layer.'''
+        for layer in self.layers:
+            layer.attention.use_causal_mask = causal
+        return self
 
     def _init_weights(self, module):
         if isinstance(module, nn.Linear):
