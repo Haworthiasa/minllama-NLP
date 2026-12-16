@@ -192,7 +192,7 @@ def train(args):
 		train_loss = train_loss / (num_batches)
 
 		if args.option == 'advanced':
-			# skip the full pass over the training set to halve CPU run time
+			# skip train-set eval, it doubles the run time on CPU
 			train_acc = float('nan')
 		else:
 			train_acc, train_f1, *_ = model_eval(train_dataloader, model, device)
@@ -362,7 +362,6 @@ if __name__ == "__main__":
 		# Evaluate your model on the dev and test sets
 		test(args)
 	elif args.option == "advanced":
-		# A+ extension: causal attention mask + last-real-token pooling
 		train(args)
 		test(args)
 	else:

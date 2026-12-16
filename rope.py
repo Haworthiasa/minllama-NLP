@@ -77,7 +77,6 @@ def apply_rotary_emb(
     key_out_real = key_real * cos - key_imag * sin
     key_out_imag = key_real * sin + key_imag * cos
 
-    # interleave real/imag parts back into the original layout
     query_out = torch.stack([query_out_real, query_out_imag], dim=-1).flatten(-2).type_as(query)
     key_out = torch.stack([key_out_real, key_out_imag], dim=-1).flatten(-2).type_as(key)
     # Return the rotary position embeddings for the query and key tensors

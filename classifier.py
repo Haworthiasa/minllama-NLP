@@ -61,15 +61,9 @@ class LlamaEmbeddingClassifier(torch.nn.Module):
 		return F.log_softmax(logits, dim=-1)
 
 class LlamaAdvancedClassifier(torch.nn.Module):
-	'''
-	Finetuning classifier with principled handling of padded batches:
-	1) Attention uses a causal mask, matching how Llama was pretrained, so each
-	   token only attends to itself and earlier tokens. With right padding this
-	   also means real tokens never attend to padding.
-	2) The sentence representation is the hidden state at the last real
-	   (non-pad) token of each sequence, not at position -1, which for every
-	   sequence shorter than the longest in its batch is a pad token.
-	'''
+	# Same as LlamaEmbeddingClassifier, but with a causal mask and the hidden
+	# state taken at the last non-pad token instead of position -1 (which is
+	# usually padding).
 	def __init__(self, config):
 		super(LlamaAdvancedClassifier, self).__init__()
 		self.num_labels = config.num_labels
@@ -83,7 +77,7 @@ class LlamaAdvancedClassifier(torch.nn.Module):
 
 	def forward(self, input_ids):
 		_, hidden_states = self.llama(input_ids)
-		# index of the last non-pad token in each (right-padded) sequence
+		# batches are right-padded
 		lengths = (input_ids != self.pad_id).sum(dim=1)
 		last_idx = (lengths - 1).clamp(min=0)
 		batch_idx = torch.arange(input_ids.shape[0], device=input_ids.device)
