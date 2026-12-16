@@ -28,21 +28,18 @@
 <div class="byline">Bài tập Min-Llama (CS11-711 Advanced NLP) &middot; báo cáo phần mở rộng (A+)</div>
 
 <h2>1. Tóm tắt</h2>
-<p>Tôi đã cài đặt đủ các phần còn thiếu: RMSNorm, attention, <code>LlamaLayer</code>, sinh văn bản bằng temperature
-sampling, RoPE, AdamW và classification head. Cả ba bài test đều pass. Kết quả prompting và finetuning khớp với bản tham chiếu.</p>
-<p>Phần mở rộng là một chế độ mới, <code>--option advanced</code>, sửa lại cách mô hình đọc một batch có đệm (padding).
-Trên CFIMDB, dev accuracy tăng từ 0.820 lên <b>0.939</b>. Trên SST thì kết quả gần như không đổi.</p>
+<p>Phần bắt buộc tôi làm đủ: RMSNorm, attention, <code>LlamaLayer</code>, hàm sinh văn bản, RoPE, AdamW và classification head.
+Cả ba file test đều pass, và điểm prompting lẫn finetuning ra đúng như bản tham chiếu, có cái trùng đến chữ số thứ ba.</p>
+<p>Cho phần mở rộng, tôi thêm chế độ <code>--option advanced</code>. Thay đổi rất nhỏ, chỉ là sửa cách mô hình đọc một batch có đệm,
+nhưng trên CFIMDB nó đẩy dev accuracy từ 0.820 lên <b>0.939</b>. Trên SST thì không ăn thua, phần 5 sẽ nói kỹ hơn.</p>
 
-<h2>2. Vấn đề: classifier thực ra đang đọc cái gì?</h2>
-<p>Mỗi batch được đệm bên phải cho bằng câu dài nhất. Bản gốc lấy hidden state ở vị trí <code>-1</code>, còn attention thì
-không dùng mask nào cả. Ghép hai điều này lại thì:</p>
-<ul>
-  <li>với mọi câu ngắn hơn câu dài nhất trong batch, classifier đọc hidden state của một <i>token đệm</i> chứ không phải của câu;</li>
-  <li>mọi token, kể cả token đệm, đều nhìn được toàn bộ chuỗi theo cả hai chiều. Lúc pretrain mô hình chưa từng gặp kiểu
-      này, vì nó được huấn luyện như một language model causal (chỉ nhìn về trước).</li>
-</ul>
-<p>Lúc đầu tôi nghĩ chuyện này chỉ xảy ra lẻ tẻ, nhưng đo thử thì thấy gần như câu nào cũng bị. Số liệu đo trên tập dev,
-giữ nguyên thứ tự trong file và dùng batch size như bản gốc:</p>
+<h2>2. Classifier đang đọc nhầm chỗ</h2>
+<p>Câu trong một batch được đệm thêm token ở bên phải cho dài bằng câu dài nhất. Classifier gốc lấy hidden state ở vị trí
+<code>-1</code>, mà với câu ngắn thì vị trí đó là token đệm, không phải chữ nào của câu. Thêm nữa, attention ở bản gốc không có mask,
+nên token nào cũng nhìn được cả chuỗi, cả phía trước lẫn phía sau, cả token thật lẫn token đệm. Mô hình này được pretrain theo
+kiểu causal, chỉ nhìn về phía trước, nên kiểu attention này là thứ nó chưa gặp bao giờ.</p>
+<p>Ban đầu tôi tưởng chỉ vài câu bị như vậy. Đếm thử trên tập dev (giữ thứ tự trong file, batch size như bản gốc) thì hóa ra
+gần như câu nào cũng bị:</p>
 <table>
 <thead><tr><th>Tập dữ liệu (batch size)</th><th>Độ dài TB / lớn nhất</th><th>Số câu bị đọc ở token đệm</th><th>Tỉ lệ đệm TB trong một hàng</th></tr></thead>
 <tbody>
@@ -52,20 +49,18 @@ giữ nguyên thứ tự trong file và dùng batch size như bản gốc:</p>
 </table>
 
 <h2>3. Cách làm</h2>
-<p><b>Causal mask.</b> Tôi thêm vào <code>Attention</code> cờ <code>use_causal_mask</code>, và hàm <code>Llama.set_causal(True)</code>
-để bật cờ này ở mọi layer. Khi bật, các điểm attention phía trên đường chéo được gán <code>-inf</code> trước softmax, nên token
-thứ <i>t</i> chỉ nhìn được các vị trí &le; <i>t</i>, giống lúc pretrain. Vì đệm nằm bên phải, token thật cũng không bao giờ nhìn
-thấy token đệm, nên không cần thêm padding mask. Cờ này mặc định tắt, nên <code>generate</code>, <code>prompt</code>,
-<code>finetune</code> và <code>sanity_check.py</code> vẫn chạy y như cũ.</p>
-<p><b>Lấy token thật cuối cùng.</b> <code>LlamaAdvancedClassifier</code> (trong <code>classifier.py</code>) đếm số token không
-phải đệm để biết độ dài mỗi câu, rồi lấy hidden state ở vị trí <code>độ dài&nbsp;&minus;&nbsp;1</code>, tức là token cuối
-của câu (batch được mã hóa có BOS, không có EOS). Dropout, lớp linear và log-softmax giữ nguyên như
-<code>LlamaEmbeddingClassifier</code>. Khi đã có causal mask, đây là vị trí duy nhất nhìn thấy cả câu, nên dùng nó để
-đại diện cho câu là hợp lý với một mô hình decoder-only.</p>
-<p><b>Huấn luyện.</b> Hyperparameter giữ nguyên như finetune thường (AdamW, lr 2e-5, 5 epoch, dropout 0.3, seed 1337, batch size
-80 cho SST và 10 cho CFIMDB), và vẫn giữ checkpoint có dev accuracy cao nhất. Khác biệt duy nhất là chế độ advanced bỏ bước
-tính accuracy trên tập train sau mỗi epoch. Bước này không ảnh hưởng tới việc học, nhưng bỏ đi thì thời gian chạy trên CPU
-giảm khoảng một nửa.</p>
+<p>Có hai thay đổi. Thứ nhất là causal mask: tôi thêm cờ <code>use_causal_mask</code> vào <code>Attention</code> và hàm
+<code>Llama.set_causal(True)</code> để bật nó ở cả 8 layer. Khi bật, phần trên đường chéo của ma trận điểm attention bị gán
+<code>-inf</code> trước softmax, nên token thứ <i>t</i> chỉ thấy được các vị trí từ đầu đến <i>t</i>, đúng như lúc pretrain. Vì đệm
+nằm hết ở bên phải nên token thật cũng chẳng bao giờ thấy token đệm, khỏi cần làm thêm padding mask. Cờ này mặc định tắt, nên
+<code>generate</code>, <code>prompt</code>, <code>finetune</code> và <code>sanity_check.py</code> vẫn chạy như cũ.</p>
+<p>Thứ hai là đọc đúng token. <code>LlamaAdvancedClassifier</code> (trong <code>classifier.py</code>) đếm số token không phải
+đệm của mỗi câu rồi lấy hidden state ở vị trí cuối của câu đó. Batch được mã hóa có BOS nhưng không có EOS, nên đây là token của
+chữ cuối cùng. Có causal mask rồi thì chỉ token này mới thấy được cả câu, nên lấy nó làm đại diện là tự nhiên nhất. Phần còn lại
+(dropout, lớp linear, log-softmax) tôi để y như <code>LlamaEmbeddingClassifier</code>.</p>
+<p>Hyperparameter tôi giữ nguyên như finetune thường để so cho công bằng: AdamW, lr 2e-5, 5 epoch, dropout 0.3, seed 1337, batch
+size 80 cho SST và 10 cho CFIMDB, lưu checkpoint có dev accuracy cao nhất. Tôi chỉ bỏ bước tính accuracy trên tập train sau mỗi
+epoch. Bước đó không ảnh hưởng gì đến việc học, mà chạy trên CPU thì nó ngốn gần nửa thời gian.</p>
 
 <h2>4. Kết quả</h2>
 <table>
@@ -91,27 +86,27 @@ giảm khoảng một nửa.</p>
 </table>
 
 <h2>5. Nhận xét</h2>
-<p><b>CFIMDB.</b> Cải thiện rất rõ và đến ngay: hết epoch đầu đã đạt 0.939. Trong khi đó, bản finetune thường đứng ở mức đoán
-ngẫu nhiên (0.50&ndash;0.58) suốt bốn epoch và chỉ lên 0.820 ở epoch cuối. Mức tăng là 0.119 so với bản của tôi và 0.139 so với
-trung bình tham chiếu, lớn hơn một độ lệch chuẩn của tham chiếu (0.115). Cách tôi hiểu chuyện này: khi mô hình phân loại từ
-một vị trí thật sự tóm được nội dung review, với đúng kiểu attention lúc pretrain, thì các đặc trưng đã học dùng được ngay. Còn
-ở bản gốc, mô hình phải mất mấy epoch để học cách dồn thông tin của review vào một token đệm.</p>
-<p><b>SST.</b> Không cải thiện (dev 0.411 so với 0.414, test 0.417 so với 0.418), dù SST bị ảnh hưởng bởi đệm không kém
-(99% số câu). Bản advanced học nhanh hơn (0.331 so với 0.262 sau epoch đầu, đạt 0.411 ở epoch 2), nhưng sau đó overfit:
-train loss xuống 0.40, trong khi bản gốc chỉ xuống 1.07, và dev accuracy giảm theo. Vậy là trên SST, cách sửa này giúp mô hình
-học nhanh hơn chứ không nâng được trần. Tôi đoán trần đó chủ yếu do bài toán phân loại cảm xúc 5 lớp khó với một mô hình 42M
-tham số chỉ pretrain trên truyện thiếu nhi. Giảm learning rate, dừng sớm hơn hoặc finetune ít tham số (như LoRA) là những
-hướng nên thử tiếp, nhưng tôi chưa chạy.</p>
-<p><b>Hạn chế.</b> Mỗi con số chỉ đến từ một seed. Mức tăng trên CFIMDB lớn so với độ dao động tham chiếu, nhưng chênh lệch
-trên SST thì nằm trong sai số, theo cả hai chiều. Tôi cũng chưa tách riêng hai thay đổi, nên chưa biết mỗi thay đổi đóng
-góp bao nhiêu.</p>
+<p>CFIMDB là chỗ kết quả rõ nhất. Mới hết epoch đầu, bản advanced đã đạt 0.939. Bản finetune thường thì loay hoay quanh mức đoán
+bừa (0.50 đến 0.58) suốt bốn epoch, đến epoch cuối mới bật lên 0.820. Tính ra tăng 0.119 so với bản của tôi, và 0.139 so với trung
+bình tham chiếu, tức là hơn một độ lệch chuẩn (0.115). Tôi nghĩ lý do là thế này: khi classifier đọc đúng vị trí đã tóm được cả bài
+review, lại với đúng kiểu attention lúc pretrain, thì những gì mô hình học sẵn dùng được luôn. Bản gốc thì phải tốn mấy epoch để
+học cách dồn nội dung review vào một token đệm.</p>
+<p>SST thì tôi hơi bất ngờ. Tôi đoán nó ít bị ảnh hưởng hơn vì câu ngắn, nhưng số liệu ở bảng trên cho thấy 99% câu SST cũng bị
+đọc ở token đệm, nên lý do đó không đúng. Kết quả gần như hòa: dev 0.411 so với 0.414, test 0.417 so với 0.418. Bản advanced học
+nhanh hơn hẳn (0.331 so với 0.262 sau epoch đầu, lên 0.411 ở epoch 2) nhưng rồi overfit. Train loss của nó xuống tới 0.40, trong
+khi bản gốc dừng ở 1.07, và dev accuracy tụt theo. Nói cách khác, trên SST cách sửa này giúp học nhanh hơn chứ không nâng được trần.
+Tôi đoán trần đó nằm ở bản thân bài toán: phân loại cảm xúc 5 mức là khó với một mô hình 42M tham số chỉ đọc truyện thiếu nhi.
+Nếu có thêm thời gian, tôi sẽ thử lr nhỏ hơn, dừng sớm hơn, hoặc LoRA.</p>
+<p>Cũng phải nói rõ là mỗi con số ở đây chỉ chạy với một seed. Mức tăng ở CFIMDB đủ lớn so với độ dao động của tham chiếu, còn
+chênh lệch ở SST thì nằm gọn trong sai số. Tôi cũng chưa thử từng thay đổi riêng lẻ, nên chưa biết causal mask và việc đọc đúng
+token, cái nào đóng góp nhiều hơn.</p>
 
 <h2>6. Chạy lại kết quả</h2>
 <pre>python run_llama.py --option advanced --epochs 5 --lr 2e-5 --batch_size 80 --train data/sst-train.txt --dev data/sst-dev.txt --test data/sst-test.txt --label-names data/sst-label-mapping.json --dev_out sst-dev-advanced-output.txt --test_out sst-test-advanced-output.txt [--use_gpu]
 
 python run_llama.py --option advanced --epochs 5 --lr 2e-5 --batch_size 10 --train data/cfimdb-train.txt --dev data/cfimdb-dev.txt --test data/cfimdb-test.txt --label-names data/cfimdb-label-mapping.json --dev_out cfimdb-dev-advanced-output.txt --test_out cfimdb-test-advanced-output.txt [--use_gpu]</pre>
-<p>Các lệnh và giá trị mặc định có sẵn đều giữ nguyên. Toàn bộ chạy trên CPU (4 nhân) với Python 3.13 và PyTorch 2.5.1, vì
-PyTorch 2.1.2 không có bản cho Python 3.13. Ở chế độ advanced, SST mất khoảng 25 phút, CFIMDB khoảng 40 phút.</p>
+<p>Các lệnh và giá trị mặc định có sẵn tôi không đụng vào. Tôi không có GPU nên chạy hết trên CPU 4 nhân, với Python 3.13 và
+PyTorch 2.5.1, vì PyTorch 2.1.2 không có bản cho Python 3.13. Ở chế độ advanced, SST mất chừng 25 phút, CFIMDB chừng 40 phút.</p>
 
 </body>
 </html>
