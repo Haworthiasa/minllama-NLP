@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Min-Llama: Causal Masking and Last-Token Pooling for Finetuning</title>
+<style>
+  @page { size: Letter; margin: 0.6in 0.7in; }
+  body { font-family: "Charis SIL", "Georgia", "Times New Roman", serif; font-size: 10pt; line-height: 1.33; color: #1a1a1a; }
+  h1 { font-size: 15pt; margin: 0 0 2pt; line-height: 1.2; }
+  .byline { color: #555; margin-bottom: 12pt; font-size: 9.5pt; }
+  h2 { font-size: 11.5pt; margin: 13pt 0 4pt; }
+  p { margin: 0 0 6pt; text-align: justify; }
+  table { border-collapse: collapse; margin: 6pt 0 8pt; font-size: 9.5pt; width: 100%; }
+  th, td { border-bottom: 1px solid #ccc; padding: 2pt 6pt; text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+  thead th { border-bottom: 1.5px solid #333; }
+  .best { font-weight: bold; }
+  .cap { font-size: 9pt; color: #444; margin-top: -4pt; margin-bottom: 8pt; }
+  code, pre { font-family: "DejaVu Sans Mono", Menlo, monospace; font-size: 8.3pt; }
+  pre { background: #f4f4f2; padding: 5pt 7pt; white-space: pre-wrap; margin: 4pt 0 8pt; }
+  ul { margin: 0 0 6pt 16pt; padding: 0; }
+  li { margin-bottom: 2pt; }
+</style>
+</head>
+<body>
+
+<h1>Min-Llama: Causal Masking and Last-Token Pooling for Finetuning</h1>
+<div class="byline">CS11-711 Advanced NLP, Min-Llama assignment &middot; report for the advanced (A+) extension</div>
+
+<h2>1. Summary</h2>
+<p>All required components (RMSNorm, attention, the Llama layer, temperature sampling, RoPE, AdamW and the
+classification head) are implemented, and the three provided tests pass. Prompting and finetuning
+match the reference accuracies. As an extension I added a new mode, <code>--option advanced</code>, that
+fixes two problems in how the reference finetuning reads a padded batch. It raises CFIMDB dev accuracy from
+0.820 to <b>0.939</b>. On SST it gives the same accuracy as standard finetuning.</p>
+
+<h2>2. Motivation: what the classifier actually reads</h2>
+<p>Batches are right-padded to the longest sequence in the batch. The reference classifier takes the hidden state at
+position <code>-1</code>, and the reference attention applies no mask at all. Together these mean that:</p>
+<ul>
+  <li>for every sequence shorter than the longest one in its batch, the classifier reads the hidden state of a
+      <i>pad token</i>, not of the sentence;</li>
+  <li>every token, real or pad, attends to the whole sequence in both directions, including all the padding.
+      The pretrained model never saw this pattern, since it was trained as a causal language model.</li>
+</ul>
+<p>This happens to almost every example. I measured it with the dev sets in file order and the reference batch sizes:</p>
+<table>
+<thead><tr><th>Dataset (batch size)</th><th>Mean / max length</th><th>Examples read at a pad token</th><th>Mean share of a row that is padding</th></tr></thead>
+<tbody>
+<tr><td>SST (80)</td><td>28 / 70</td><td>99%</td><td>53%</td></tr>
+<tr><td>CFIMDB (10)</td><td>245 / 546</td><td>90%</td><td>40%</td></tr>
+</tbody>
+</table>
+
+<h2>3. Method</h2>
+<p><b>Causal attention mask.</b> <code>Attention</code> gets a flag, <code>use_causal_mask</code>, and
+<code>Llama.set_causal(True)</code> sets it in every layer. When it is on, the scores
+<code>QK<sup>T</sup>/&radic;d</code> above the diagonal are set to <code>-inf</code> before the softmax, so token
+<i>t</i> attends only to positions &le; <i>t</i>, as in pretraining. With right padding this also means no real token
+ever attends to a pad token, so no separate padding mask is needed. The flag is off by default, so
+<code>generate</code>, <code>prompt</code>, <code>finetune</code> and <code>sanity_check.py</code> behave exactly as before.</p>
+<p><b>Last-real-token pooling.</b> <code>LlamaAdvancedClassifier</code> (in <code>classifier.py</code>) finds each
+sequence's length as the number of non-pad tokens and takes the final-layer hidden state at index
+<code>length&nbsp;&minus;&nbsp;1</code>, the last token of the sentence (batches are encoded with BOS and no EOS). Dropout, the linear head and the log-softmax are the
+same as in <code>LlamaEmbeddingClassifier</code>. Under a causal mask this token is the only position that has seen the
+whole sentence, so it is the natural summary for a decoder-only model.</p>
+<p><b>Training.</b> The hyperparameters are the same as for standard finetuning (AdamW, lr 2e-5, 5 epochs, dropout 0.3,
+seed 1337, batch size 80 for SST and 10 for CFIMDB). The checkpoint with the best dev accuracy is kept. The only other
+change is that the advanced mode skips the per-epoch accuracy pass over the training set, which roughly halves CPU run
+time and does not affect training.</p>
+
+<h2>4. Results</h2>
+<table>
+<thead><tr><th>Setting</th><th>SST dev</th><th>SST test</th><th>CFIMDB dev</th></tr></thead>
+<tbody>
+<tr><td>Zero-shot prompting (reference)</td><td>0.213</td><td>0.224</td><td>0.498</td></tr>
+<tr><td>Zero-shot prompting (mine)</td><td>0.213</td><td>0.224</td><td>0.502</td></tr>
+<tr><td>Finetuning (reference, mean &plusmn; std over 10 seeds)</td><td>0.414 &plusmn; 0.014</td><td>0.418 &plusmn; 0.017</td><td>0.800 &plusmn; 0.115</td></tr>
+<tr><td>Finetuning (mine)</td><td class="best">0.414</td><td class="best">0.418</td><td>0.820</td></tr>
+<tr><td>Advanced: causal mask + last-token pooling</td><td>0.411</td><td>0.417</td><td class="best">0.939</td></tr>
+</tbody>
+</table>
+<div class="cap">CFIMDB test labels are placeholders, so CFIMDB test accuracy is not reported. My runs use one seed (1337).</div>
+
+<table>
+<thead><tr><th>Dev accuracy by epoch</th><th>0</th><th>1</th><th>2</th><th>3</th><th>4</th></tr></thead>
+<tbody>
+<tr><td>SST, finetune</td><td>0.262</td><td>0.253</td><td>0.361</td><td>0.392</td><td>0.414</td></tr>
+<tr><td>SST, advanced</td><td>0.331</td><td>0.384</td><td>0.411</td><td>0.366</td><td>0.399</td></tr>
+<tr><td>CFIMDB, finetune</td><td>0.502</td><td>0.547</td><td>0.502</td><td>0.576</td><td>0.820</td></tr>
+<tr><td>CFIMDB, advanced</td><td>0.939</td><td>0.931</td><td>0.910</td><td>0.902</td><td>0.935</td></tr>
+</tbody>
+</table>
+
+<h2>5. Analysis</h2>
+<p><b>CFIMDB.</b> The gain is large and appears at once: 0.939 after one epoch, while standard finetuning stays at chance
+(0.50&ndash;0.58) for four epochs and reaches 0.820 only at the end. The gain is 0.119 over my baseline and 0.139 over the
+reference mean, which is more than one reference standard deviation (0.115). I read this as follows. Once the model
+classifies from a position that actually summarises the review, under the attention pattern it was pretrained with, the
+pretrained features become usable straight away. Without that, finetuning must first learn to pull information about
+the review into a pad position.</p>
+<p><b>SST.</b> There is no gain (0.411 vs 0.414 dev, 0.417 vs 0.418 test), even though SST is just as affected by padding
+(99% of examples). The advanced model learns faster (0.331 vs 0.262 after one epoch, 0.411 by epoch 2) but then
+overfits: its training loss falls to 0.40, against 1.07 for the baseline, and dev accuracy drops. So the fix speeds up
+learning on SST but does not raise its ceiling, which for a 42M model pretrained on children's stories is probably set by
+the difficulty of five-way sentiment. Lower learning rates, earlier stopping or parameter-efficient finetuning are
+natural next steps that I did not run.</p>
+<p><b>Limitations.</b> Each number comes from a single seed. The CFIMDB gain is large compared with the reported
+variance, but the SST comparison is within noise in both directions. I also did not separate the two changes, so I
+cannot say how much of the gain comes from each.</p>
+
+<h2>6. How to reproduce</h2>
+<pre>python run_llama.py --option advanced --epochs 5 --lr 2e-5 --batch_size 80 --train data/sst-train.txt --dev data/sst-dev.txt --test data/sst-test.txt --label-names data/sst-label-mapping.json --dev_out sst-dev-advanced-output.txt --test_out sst-test-advanced-output.txt [--use_gpu]
+
+python run_llama.py --option advanced --epochs 5 --lr 2e-5 --batch_size 10 --train data/cfimdb-train.txt --dev data/cfimdb-dev.txt --test data/cfimdb-test.txt --label-names data/cfimdb-label-mapping.json --dev_out cfimdb-dev-advanced-output.txt --test_out cfimdb-test-advanced-output.txt [--use_gpu]</pre>
+<p>All existing commands and defaults are unchanged. Everything was run on CPU (4 cores) with Python 3.13 and PyTorch
+2.5.1, because PyTorch 2.1.2 is not available for Python 3.13. The CPU-only runs took about 25 minutes for SST and
+40 minutes for CFIMDB in advanced mode.</p>
+
+</body>
+</html>
